@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Radar System</title>
+  <style>
+    body { 
+      background: #0a0a0a; 
+      color: #00ff00; 
+      text-align: center; 
+      font-family: 'Courier New', monospace; 
+      margin: 0;
+      padding: 20px;
+      overflow: hidden;
+    }
+    
+    .radar-container {
+      position: relative;
+      display: inline-block;
+      background: radial-gradient(circle, #001100 0%, #000800 100%);
+      border: 2px solid #00ff00;
+      border-radius: 50%;
+      box-shadow: 
+        0 0 20px #00ff00,
+        inset 0 0 20px rgba(0, 255, 0, 0.1);
+    }
+    
+    canvas { 
+      background: transparent;
+      border-radius: 50%;
+    }
+    
+    .radar-info {
+      display: flex;
+      justify-content: space-around;
+      margin-top: 20px;
+      font-size: 14px;
+    }
+    
+    .info-panel {
+      background: rgba(0, 255, 0, 0.1);
+      border: 1px solid #00ff00;
+      padding: 10px;
+      border-radius: 5px;
+      min-width: 120px;
+    }
+    
+    .status {
+      color: #00ff00;
+      text-shadow: 0 0 5px #00ff00;
+    }
+    
+    .distance {
+      color: #ffff00;
+      text-shadow: 0 0 5px #ffff00;
+    }
+    
+    .angle {
+      color: #00ffff;
+      text-shadow: 0 0 5px #00ffff;
+    }
+    
+    h1 {
+      color: #00ff00;
+      text-shadow: 0 0 10px #00ff00;
+      margin-bottom: 20px;
+      font-size: 24px;
+      letter-spacing: 2px;
+    }
+  </style>
+</head>
+<body>
+  <h1>RADAR SYSTEM ACTIVE</h1>
+  <div class="radar-container">
+    <canvas id="radar" width="500" height="500"></canvas>
+  </div>
+  
+  <div class="radar-info">
+    <div class="info-panel">
+      <div class="status">STATUS: <span id="status">SCANNING</span></div>
+    </div>
+    <div class="info-panel">
+      <div class="angle">ANGLE: <span id="currentAngle">0</span>°</div>
+    </div>
+    <div class="info-panel">
+      <div class="distance">RANGE: <span id="currentDistance">0</span> cm</div>
+    </div>
+    <div class="info-panel">
+      <div class="status">TARGETS: <span id="targetCount">0</span></div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("radar");
+    const ctx = canvas.getContext("2d");
+    const centerX = canvas.width / 2;
+    const centerY = canvas.height / 2;
+    const maxRadius = Math.min(canvas.width, canvas.height) / 2 - 20;
+    
+    let sweepAngle = 0;
+    let targets = [];
+    let sweepDirection = 1;
+    
+    // Connect to WebSocket
+    const ws = new WebSocket('ws://192.168.1.11:81'); // CHANGE THIS IP
+    
+    ws.onopen = function() {
+      document.getElementById('status').textContent = 'CONNECTED';
+    };
+    
+    ws.onclose = function() {
+      document.getElementById('status').textContent = 'DISCONNECTED';
+    };
+    
+    ws.onerror = function() {
+      document.getElementById('status').textContent = 'ERROR';
+    };
+    
+    ws.onmessage = function(event) {
+      try {
+        const data = JSON.parse(event.data);
+        const angle = data.angle;
+        const distance = Math.min(data.distance, 200); // cap at 200cm
+        
+        // Update displays
+        document.getElementById('currentAngle').textContent = angle;
+        document.getElementById('currentDistance').textContent = distance.toFixed(1);
+        
+        // Add target if distance is reasonable (not 0 and not max range)
+        if (distance > 5 && distance < 195) {
+          const target = {
+            angle: angle,
+            distance: distance,
+            timestamp: Date.now(),
+            intensity: 1.0
+          };
+          
+          // Remove old targets at similar positions
+          targets = targets.filter(t => 
+            Math.abs(t.angle - angle) > 5 || 
+            Math.abs(t.distance - distance) > 10 ||
+            Date.now() - t.timestamp < 2000
+          );
+          
+          targets.push(target);
+        }
+        
+        // Update sweep angle to match servo
+        sweepAngle = angle;
+        
+        // Clean up old targets
+        targets = targets.filter(t => Date.now() - t.timestamp < 5000);
+        targets.forEach(t => {
+          t.intensity = Math.max(0, t.intensity - 0.005);
+        });
+        
+        document.getElementById('targetCount').textContent = targets.length;
+        
+      } catch (e) {
+        console.error('Error parsing WebSocket data:', e);
+      }
+    };
+    
+    function drawRadarGrid() {
+      ctx.strokeStyle = '#003300';
+      ctx.lineWidth = 1;
+      
+      // Draw concentric circles with distance labels
+      const ranges = [50, 100, 150, 200];
+      ranges.forEach((range, index) => {
+        const radius = (range / 200) * maxRadius;
+        
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, radius, 0, 2 * Math.PI);
+        ctx.stroke();
+        
+        // Distance labels
+        ctx.fillStyle = '#004400';
+        ctx.font = '10px Courier New';
+        ctx.fillText(range + 'cm', centerX + radius - 20, centerY - 5);
+      });
+      
+      // Draw angle lines
+      for (let angle = 0; angle <= 180; angle += 30) {
+        const radian = (angle - 90) * Math.PI / 180;
+        const x1 = centerX + 30 * Math.cos(radian);
+        const y1 = centerY + 30 * Math.sin(radian);
+        const x2 = centerX + maxRadius * Math.cos(radian);
+        const y2 = centerY + maxRadius * Math.sin(radian);
+        
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        
+        // Angle labels
+        ctx.fillStyle = '#004400';
+        ctx.font = '10px Courier New';
+        const labelX = centerX + (maxRadius + 15) * Math.cos(radian);
+        const labelY = centerY + (maxRadius + 15) * Math.sin(radian);
+        ctx.fillText(angle + '°', labelX - 10, labelY + 3);
+      }
+      
+      // Draw semicircle border
+      ctx.strokeStyle = '#00ff00';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, maxRadius, Math.PI, 2 * Math.PI);
+      ctx.stroke();
+      
+      // Draw base line
+      ctx.beginPath();
+      ctx.moveTo(centerX - maxRadius, centerY);
+      ctx.lineTo(centerX + maxRadius, centerY);
+      ctx.stroke();
+    }
+    
+    function drawSweepLine() {
+      const radian = (sweepAngle - 90) * Math.PI / 180;
+      
+      // Create gradient for sweep effect
+      const gradient = ctx.createLinearGradient(
+        centerX, centerY,
+        centerX + maxRadius * Math.cos(radian),
+        centerY + maxRadius * Math.sin(radian)
+      );
+      gradient.addColorStop(0, 'rgba(0, 255, 0, 0.8)');
+      gradient.addColorStop(0.7, 'rgba(0, 255, 0, 0.3)');
+      gradient.addColorStop(1, 'rgba(0, 255, 0, 0)');
+      
+      ctx.strokeStyle = gradient;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(centerX, centerY);
+      ctx.lineTo(
+        centerX + maxRadius * Math.cos(radian),
+        centerY + maxRadius * Math.sin(radian)
+      );
+      ctx.stroke();
+      
+      // Draw sweep trail
+      ctx.strokeStyle = 'rgba(0, 255, 0, 0.1)';
+      ctx.lineWidth = 1;
+      for (let i = 1; i <= 10; i++) {
+        const trailAngle = sweepAngle - (i * sweepDirection * 2);
+        if (trailAngle >= 0 && trailAngle <= 180) {
+          const trailRadian = (trailAngle - 90) * Math.PI / 180;
+          ctx.beginPath();
+          ctx.moveTo(centerX, centerY);
+          ctx.lineTo(
+            centerX + maxRadius * Math.cos(trailRadian),
+            centerY + maxRadius * Math.sin(trailRadian)
+          );
+          ctx.stroke();
+        }
+      }
+    }
+    
+    function drawTargets() {
+      targets.forEach(target => {
+        const radian = (target.angle - 90) * Math.PI / 180;
+        const radius = (target.distance / 200) * maxRadius;
+        const x = centerX + radius * Math.cos(radian);
+        const y = centerY + radius * Math.sin(radian);
+        
+        // Target dot
+        ctx.fillStyle = `rgba(255, 0, 0, ${target.intensity})`;
+        ctx.beginPath();
+        ctx.arc(x, y, 4, 0, 2 * Math.PI);
+        ctx.fill();
+        
+        // Target pulse effect
+        ctx.strokeStyle = `rgba(255, 255, 0, ${target.intensity * 0.5})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(x, y, 8 + Math.sin(Date.now() * 0.01) * 3, 0, 2 * Math.PI);
+        ctx.stroke();
+      });
+    }
+    
+    function drawCenterDot() {
+      ctx.fillStyle = '#00ff00';
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, 3, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    
+    function animate() {
+      // Clear canvas with fade effect
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.1)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      
+      // Draw radar components
+      drawRadarGrid();
+      drawSweepLine();
+      drawTargets();
+      drawCenterDot();
+      
+      requestAnimationFrame(animate);
+    }
+    
+    // Start animation
+    animate();
+    
+    // Simulate sweep movement when not receiving data
+    setInterval(() => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        sweepAngle += sweepDirection * 2;
+        if (sweepAngle >= 180) {
+          sweepDirection = -1;
+        } else if (sweepAngle <= 0) {
+          sweepDirection = 1;
+        }
+        document.getElementById('currentAngle').textContent = Math.round(sweepAngle);
+      }
+    }, 100);
+  </script>
+</body>
+</html>
